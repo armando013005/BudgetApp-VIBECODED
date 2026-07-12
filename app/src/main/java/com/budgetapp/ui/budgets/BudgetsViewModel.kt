@@ -59,19 +59,22 @@ class BudgetsViewModel @Inject constructor(
         val (start, end) = DateUtils.getMonthStartEnd(month, year)
 
         viewModelScope.launch {
-            // Combine budgets with all transactions so spending recalculates
-            // whenever a new transaction is inserted (Plaid sync, manual, notification)
+            // Combine budgets with categories and spending so we don't query inside a loop
             combine(
                 budgetRepository.getBudgetsForMonth(month, year),
-                transactionRepository.getAllTransactions()
-            ) { budgets, _ -> budgets }.collect { budgets ->
-                val items = budgets.mapNotNull { budget ->
-                    val category = categoryDao.getCategoryById(budget.categoryId) ?: return@mapNotNull null
-                    val spent = transactionRepository.getSpendingByCategory(budget.categoryId, start, end).first() ?: 0.0
+                categoryDao.getAllCategories(),
+                transactionRepository.getSpendingByAllCategories(start, end)
+            ) { budgets, categories, spendingList ->
+                val categoryMap = categories.associateBy { it.id }
+                val spendingMap = spendingList.associate { it.categoryId to it.totalSpending }
+                budgets.mapNotNull { budget ->
+                    val category = categoryMap[budget.categoryId] ?: return@mapNotNull null
+                    val spent = spendingMap[budget.categoryId] ?: 0.0
                     val spentAbs = kotlin.math.abs(spent)
                     val percentage = if (budget.monthlyLimit > 0) (spentAbs / budget.monthlyLimit).toFloat().coerceIn(0f, 1.5f) else 0f
                     BudgetItem(budget, category, spentAbs, percentage)
                 }
+            }.collect { items ->
                 _uiState.value = _uiState.value.copy(budgetItems = items)
             }
         }

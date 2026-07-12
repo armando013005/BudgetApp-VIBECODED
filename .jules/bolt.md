@@ -1,0 +1,3 @@
+## 2025-02-15 - Avoid N+1 Database Queries in Flow/Combine Blocks
+**Learning:** In a Room database architecture, calling `.first()` or `.collect` on Flow queries inside a loop or inside a `.combine` collector triggers multiple database queries (an N+1 query problem). This can severely degrade UI performance and responsiveness, especially on Android devices where SQLite disk access can be a bottleneck.
+**Action:** Instead of querying the database for each item in a loop, write a single query that retrieves all the required aggregate or individual data at once (e.g., using `GROUP BY` or `IN` clauses) and combine/map the collections in memory using `associate` or `associateBy` for O(1) lookups.

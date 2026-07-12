@@ -74,12 +74,18 @@ class DashboardViewModel @Inject constructor(
         viewModelScope.launch {
             combine(
                 categoryDao.getAllCategories(),
-                transactionRepository.getAllTransactions()
-            ) { categories, _ -> categories }.collect { categories ->
-                val spending = categories.mapNotNull { cat ->
-                    val amount = transactionRepository.getSpendingByCategory(cat.id, start, end).first() ?: 0.0
-                    if (amount != 0.0) CategorySpending(cat, amount) else null
+                transactionRepository.getSpendingByAllCategories(start, end)
+            ) { categories, spendingList ->
+                val categoryMap = categories.associateBy { it.id }
+                spendingList.mapNotNull { spending ->
+                    val cat = categoryMap[spending.categoryId]
+                    if (cat != null && spending.totalSpending != 0.0) {
+                        CategorySpending(cat, spending.totalSpending)
+                    } else {
+                        null
+                    }
                 }
+            }.collect { spending ->
                 _uiState.value = _uiState.value.copy(categorySpending = spending)
             }
         }

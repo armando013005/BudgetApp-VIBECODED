@@ -1,5 +1,6 @@
 package com.budgetapp.data.repository
 
+import com.budgetapp.data.local.dao.CategorySpendingAmount
 import com.budgetapp.data.local.dao.TransactionDao
 import com.budgetapp.data.local.entity.TransactionEntity
 import kotlinx.coroutines.flow.Flow
@@ -23,6 +24,9 @@ class TransactionRepository @Inject constructor(
 
     fun getSpendingByCategory(categoryId: Int, startDate: Long, endDate: Long): Flow<Double?> =
         transactionDao.getSpendingByCategory(categoryId, startDate, endDate)
+
+    fun getSpendingByAllCategories(startDate: Long, endDate: Long): Flow<List<CategorySpendingAmount>> =
+        transactionDao.getSpendingByAllCategories(startDate, endDate)
 
     fun getRecentTransactions(limit: Int = 5): Flow<List<TransactionEntity>> =
         transactionDao.getRecentTransactions(limit)

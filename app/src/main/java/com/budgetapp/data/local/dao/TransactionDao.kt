@@ -8,8 +8,16 @@ import androidx.room.Update
 import com.budgetapp.data.local.entity.TransactionEntity
 import kotlinx.coroutines.flow.Flow
 
+data class CategorySpendingAmount(
+    val categoryId: Int,
+    val totalSpending: Double
+)
+
 @Dao
 interface TransactionDao {
+    @Query("SELECT categoryId, SUM(amount) as totalSpending FROM `transactions` WHERE amount < 0 AND categoryId IS NOT NULL AND date BETWEEN :startDate AND :endDate GROUP BY categoryId")
+    fun getSpendingByAllCategories(startDate: Long, endDate: Long): Flow<List<CategorySpendingAmount>>
+
     @Query("SELECT * FROM `transactions` ORDER BY date DESC")
     fun getAllTransactions(): Flow<List<TransactionEntity>>
 

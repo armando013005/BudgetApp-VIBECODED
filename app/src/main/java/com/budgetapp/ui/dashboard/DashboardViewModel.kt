@@ -72,14 +72,23 @@ class DashboardViewModel @Inject constructor(
 
         // Load category spending separately — reacts to transaction changes
         viewModelScope.launch {
+            // Combine all categories and transactions for current month range.
+            // This eliminates N+1 database queries per category, performing all
+            // spending calculations reactively in-memory.
             combine(
                 categoryDao.getAllCategories(),
-                transactionRepository.getAllTransactions()
-            ) { categories, _ -> categories }.collect { categories ->
-                val spending = categories.mapNotNull { cat ->
-                    val amount = transactionRepository.getSpendingByCategory(cat.id, start, end).first() ?: 0.0
+                transactionRepository.getTransactionsByDateRange(start, end)
+            ) { categories, transactions ->
+                val spendingMap = transactions
+                    .filter { it.amount < 0 && it.categoryId != null }
+                    .groupBy { it.categoryId!! }
+                    .mapValues { (_, txs) -> txs.sumOf { it.amount } }
+
+                categories.mapNotNull { cat ->
+                    val amount = spendingMap[cat.id] ?: 0.0
                     if (amount != 0.0) CategorySpending(cat, amount) else null
                 }
+            }.collect { spending ->
                 _uiState.value = _uiState.value.copy(categorySpending = spending)
             }
         }

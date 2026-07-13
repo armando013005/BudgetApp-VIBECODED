@@ -59,19 +59,28 @@ class BudgetsViewModel @Inject constructor(
         val (start, end) = DateUtils.getMonthStartEnd(month, year)
 
         viewModelScope.launch {
-            // Combine budgets with all transactions so spending recalculates
-            // whenever a new transaction is inserted (Plaid sync, manual, notification)
+            // Combine budgets, transactions for current month range, and all categories.
+            // This eliminates N+1 database queries per budget item, performing all
+            // spending calculations reactively in-memory.
             combine(
                 budgetRepository.getBudgetsForMonth(month, year),
-                transactionRepository.getAllTransactions()
-            ) { budgets, _ -> budgets }.collect { budgets ->
-                val items = budgets.mapNotNull { budget ->
-                    val category = categoryDao.getCategoryById(budget.categoryId) ?: return@mapNotNull null
-                    val spent = transactionRepository.getSpendingByCategory(budget.categoryId, start, end).first() ?: 0.0
+                transactionRepository.getTransactionsByDateRange(start, end),
+                categoryDao.getAllCategories()
+            ) { budgets, transactions, categories ->
+                val categoriesMap = categories.associateBy { it.id }
+                val spendingMap = transactions
+                    .filter { it.amount < 0 && it.categoryId != null }
+                    .groupBy { it.categoryId!! }
+                    .mapValues { (_, txs) -> txs.sumOf { it.amount } }
+
+                budgets.mapNotNull { budget ->
+                    val category = categoriesMap[budget.categoryId] ?: return@mapNotNull null
+                    val spent = spendingMap[budget.categoryId] ?: 0.0
                     val spentAbs = kotlin.math.abs(spent)
                     val percentage = if (budget.monthlyLimit > 0) (spentAbs / budget.monthlyLimit).toFloat().coerceIn(0f, 1.5f) else 0f
                     BudgetItem(budget, category, spentAbs, percentage)
                 }
+            }.collect { items ->
                 _uiState.value = _uiState.value.copy(budgetItems = items)
             }
         }

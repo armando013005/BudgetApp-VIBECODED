@@ -6,6 +6,7 @@ import android.util.Base64
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKeys
 import com.budgetapp.data.local.entity.AccountEntity
+import com.budgetapp.data.local.entity.CategoryEntity
 import com.budgetapp.data.local.entity.TransactionEntity
 import com.budgetapp.data.local.dao.CategoryDao
 import com.budgetapp.data.remote.PlaidExchangeRequest
@@ -108,10 +109,17 @@ class PlaidRepository @Inject constructor(
         }
     }
 
-    private suspend fun resolveCategoryId(plaidTransaction: PlaidTransaction): Int? {
+    /**
+     * Resolves the local category ID for a Plaid transaction using a pre-fetched in-memory map of categories.
+     * This avoids N+1 database queries when syncing multiple transactions.
+     */
+    private fun resolveCategoryId(
+        plaidTransaction: PlaidTransaction,
+        categoriesByName: Map<String, CategoryEntity>
+    ): Int? {
         val plaidCategory = plaidTransaction.category?.firstOrNull() ?: return null
         val appCategoryName = plaidCategoryMap[plaidCategory] ?: return null
-        return categoryDao.getCategoryByName(appCategoryName)?.id
+        return categoriesByName[appCategoryName]?.id
     }
 
     suspend fun syncAccount(account: AccountEntity): Result<Int> {
@@ -153,11 +161,14 @@ class PlaidRepository @Inject constructor(
                 accountRepository.updateBalance(account.id, balance)
             }
 
+            // Fetch all categories once and map by name to avoid N+1 sequential database queries in the mapping loop
+            val categoriesByName = categoryDao.getAllCategoriesList().associateBy { it.name }
+
             // Deduplicate and insert new transactions with auto-categorization
             val existingIds = transactionRepository.getExistingPlaidIds().toSet()
             val newPlaidTxs = response.transactions.filter { it.transaction_id !in existingIds }
             val newTransactions = newPlaidTxs.map { plaidTx ->
-                val categoryId = resolveCategoryId(plaidTx)
+                val categoryId = resolveCategoryId(plaidTx, categoriesByName)
                 TransactionEntity(
                     accountId = account.id,
                     categoryId = categoryId,

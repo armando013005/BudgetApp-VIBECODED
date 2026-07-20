@@ -49,47 +49,48 @@ class DashboardViewModel @Inject constructor(
         val (start, end) = DateUtils.getMonthStartEnd(month, year)
 
         viewModelScope.launch {
+            // Unified single-flow combination: Combines Plaid balances, manual adjustments,
+            // recent transactions, all categories, and monthly transactions.
+            // This prevents duplicate database flow observers, computes monthly sums/category breakdown
+            // reactively in-memory, eliminates separate SQLite aggregation queries, and ensures
+            // atomic UI state updates on a single thread.
             combine(
                 accountRepository.getTotalBalance(),
                 transactionRepository.getManualTransactionSum(),
-                transactionRepository.getTotalSpending(start, end),
                 transactionRepository.getRecentTransactions(5),
-                categoryDao.getAllCategories()
-            ) { accountBalance, manualTxSum, spending, recent, categories ->
-                val categoryMap = categories.associateBy { it.id }
-                // Total balance = Plaid-reported account balances + manual transaction adjustments
-                val totalBalance = (accountBalance ?: 0.0) + manualTxSum
-                DashboardUiState(
-                    totalBalance = totalBalance,
-                    monthlySpending = spending ?: 0.0,
-                    recentTransactions = recent,
-                    categories = categoryMap
-                )
-            }.collect { state ->
-                _uiState.value = state
-            }
-        }
-
-        // Load category spending separately — reacts to transaction changes
-        viewModelScope.launch {
-            // Combine all categories and transactions for current month range.
-            // This eliminates N+1 database queries per category, performing all
-            // spending calculations reactively in-memory.
-            combine(
                 categoryDao.getAllCategories(),
                 transactionRepository.getTransactionsByDateRange(start, end)
-            ) { categories, transactions ->
-                val spendingMap = transactions
+            ) { accountBalance, manualTxSum, recent, categories, monthlyTransactions ->
+                val categoryMap = categories.associateBy { it.id }
+
+                // 1. Calculate total balance in-memory (Plaid balance + manual adjustments)
+                val totalBalance = (accountBalance ?: 0.0) + manualTxSum
+
+                // 2. Compute spending map and total monthly spending in-memory
+                val spendingMap = monthlyTransactions
                     .filter { it.amount < 0 && it.categoryId != null }
                     .groupBy { it.categoryId!! }
                     .mapValues { (_, txs) -> txs.sumOf { it.amount } }
 
-                categories.mapNotNull { cat ->
+                val monthlySpending = monthlyTransactions
+                    .filter { it.amount < 0 }
+                    .sumOf { it.amount }
+
+                // 3. Construct category spending breakdown
+                val categorySpending = categories.mapNotNull { cat ->
                     val amount = spendingMap[cat.id] ?: 0.0
                     if (amount != 0.0) CategorySpending(cat, amount) else null
                 }
-            }.collect { spending ->
-                _uiState.value = _uiState.value.copy(categorySpending = spending)
+
+                DashboardUiState(
+                    totalBalance = totalBalance,
+                    monthlySpending = monthlySpending,
+                    recentTransactions = recent,
+                    categorySpending = categorySpending,
+                    categories = categoryMap
+                )
+            }.collect { state ->
+                _uiState.value = state
             }
         }
     }

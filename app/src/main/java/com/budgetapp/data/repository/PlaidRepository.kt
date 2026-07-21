@@ -108,10 +108,17 @@ class PlaidRepository @Inject constructor(
         }
     }
 
-    private suspend fun resolveCategoryId(plaidTransaction: PlaidTransaction): Int? {
+    private suspend fun resolveCategoryId(
+        plaidTransaction: PlaidTransaction,
+        categoryMap: Map<String, Int>? = null
+    ): Int? {
         val plaidCategory = plaidTransaction.category?.firstOrNull() ?: return null
         val appCategoryName = plaidCategoryMap[plaidCategory] ?: return null
-        return categoryDao.getCategoryByName(appCategoryName)?.id
+        return if (categoryMap != null) {
+            categoryMap[appCategoryName]
+        } else {
+            categoryDao.getCategoryByName(appCategoryName)?.id
+        }
     }
 
     suspend fun syncAccount(account: AccountEntity): Result<Int> {
@@ -153,11 +160,14 @@ class PlaidRepository @Inject constructor(
                 accountRepository.updateBalance(account.id, balance)
             }
 
+            // Preload categories in bulk to avoid N+1 database queries during mapping
+            val categoryMap = categoryDao.getAllCategoriesList().associate { it.name to it.id }
+
             // Deduplicate and insert new transactions with auto-categorization
             val existingIds = transactionRepository.getExistingPlaidIds().toSet()
             val newPlaidTxs = response.transactions.filter { it.transaction_id !in existingIds }
             val newTransactions = newPlaidTxs.map { plaidTx ->
-                val categoryId = resolveCategoryId(plaidTx)
+                val categoryId = resolveCategoryId(plaidTx, categoryMap)
                 TransactionEntity(
                     accountId = account.id,
                     categoryId = categoryId,

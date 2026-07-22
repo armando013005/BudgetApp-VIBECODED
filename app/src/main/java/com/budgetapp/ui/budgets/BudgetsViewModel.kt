@@ -12,7 +12,6 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -42,15 +41,6 @@ class BudgetsViewModel @Inject constructor(
 
     init {
         loadBudgets()
-        loadCategories()
-    }
-
-    private fun loadCategories() {
-        viewModelScope.launch {
-            categoryDao.getAllCategories().collect { cats ->
-                _uiState.value = _uiState.value.copy(categories = cats)
-            }
-        }
     }
 
     private fun loadBudgets() {
@@ -59,9 +49,9 @@ class BudgetsViewModel @Inject constructor(
         val (start, end) = DateUtils.getMonthStartEnd(month, year)
 
         viewModelScope.launch {
-            // Combine budgets, transactions for current month range, and all categories.
-            // This eliminates N+1 database queries per budget item, performing all
-            // spending calculations reactively in-memory.
+            // Unify category and budget flow subscriptions into a single cohesive combine(...) block.
+            // This eliminates duplicate database observers for categoryDao.getAllCategories(), performs all
+            // spending calculations reactively in-memory, prevents race conditions, and ensures atomic state updates.
             combine(
                 budgetRepository.getBudgetsForMonth(month, year),
                 transactionRepository.getTransactionsByDateRange(start, end),
@@ -73,15 +63,20 @@ class BudgetsViewModel @Inject constructor(
                     .groupBy { it.categoryId!! }
                     .mapValues { (_, txs) -> txs.sumOf { it.amount } }
 
-                budgets.mapNotNull { budget ->
+                val items = budgets.mapNotNull { budget ->
                     val category = categoriesMap[budget.categoryId] ?: return@mapNotNull null
                     val spent = spendingMap[budget.categoryId] ?: 0.0
                     val spentAbs = kotlin.math.abs(spent)
                     val percentage = if (budget.monthlyLimit > 0) (spentAbs / budget.monthlyLimit).toFloat().coerceIn(0f, 1.5f) else 0f
                     BudgetItem(budget, category, spentAbs, percentage)
                 }
-            }.collect { items ->
-                _uiState.value = _uiState.value.copy(budgetItems = items)
+
+                Pair(items, categories)
+            }.collect { (items, categories) ->
+                _uiState.value = _uiState.value.copy(
+                    budgetItems = items,
+                    categories = categories
+                )
             }
         }
     }

@@ -24,7 +24,8 @@ import androidx.room.PrimaryKey
     indices = [
         Index("accountId"),
         Index("categoryId"),
-        Index("date")
+        Index("date"),
+        Index("plaidTransactionId")
     ]
 )
 data class TransactionEntity(

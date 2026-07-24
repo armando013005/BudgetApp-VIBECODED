@@ -49,47 +49,45 @@ class DashboardViewModel @Inject constructor(
         val (start, end) = DateUtils.getMonthStartEnd(month, year)
 
         viewModelScope.launch {
+            // Unified single Flow subscription to emit atomic UI state updates.
+            // This reduces the number of database observers, avoids separate aggregate queries,
+            // and completely eliminates unnecessary UI recompositions.
             combine(
                 accountRepository.getTotalBalance(),
                 transactionRepository.getManualTransactionSum(),
-                transactionRepository.getTotalSpending(start, end),
                 transactionRepository.getRecentTransactions(5),
-                categoryDao.getAllCategories()
-            ) { accountBalance, manualTxSum, spending, recent, categories ->
+                categoryDao.getAllCategories(),
+                transactionRepository.getTransactionsByDateRange(start, end)
+            ) { accountBalance, manualTxSum, recent, categories, transactions ->
                 val categoryMap = categories.associateBy { it.id }
                 // Total balance = Plaid-reported account balances + manual transaction adjustments
                 val totalBalance = (accountBalance ?: 0.0) + manualTxSum
-                DashboardUiState(
-                    totalBalance = totalBalance,
-                    monthlySpending = spending ?: 0.0,
-                    recentTransactions = recent,
-                    categories = categoryMap
-                )
-            }.collect { state ->
-                _uiState.value = state
-            }
-        }
 
-        // Load category spending separately — reacts to transaction changes
-        viewModelScope.launch {
-            // Combine all categories and transactions for current month range.
-            // This eliminates N+1 database queries per category, performing all
-            // spending calculations reactively in-memory.
-            combine(
-                categoryDao.getAllCategories(),
-                transactionRepository.getTransactionsByDateRange(start, end)
-            ) { categories, transactions ->
+                // Compute monthly spending in-memory instead of executing a separate SQL aggregate query
+                val monthlySpending = transactions
+                    .filter { it.amount < 0 }
+                    .sumOf { it.amount }
+
+                // Compute category spending in-memory to prevent multiple Flow pipelines
                 val spendingMap = transactions
                     .filter { it.amount < 0 && it.categoryId != null }
                     .groupBy { it.categoryId!! }
                     .mapValues { (_, txs) -> txs.sumOf { it.amount } }
 
-                categories.mapNotNull { cat ->
+                val categorySpending = categories.mapNotNull { cat ->
                     val amount = spendingMap[cat.id] ?: 0.0
                     if (amount != 0.0) CategorySpending(cat, amount) else null
                 }
-            }.collect { spending ->
-                _uiState.value = _uiState.value.copy(categorySpending = spending)
+
+                DashboardUiState(
+                    totalBalance = totalBalance,
+                    monthlySpending = monthlySpending,
+                    recentTransactions = recent,
+                    categorySpending = categorySpending,
+                    categories = categoryMap
+                )
+            }.collect { state ->
+                _uiState.value = state
             }
         }
     }

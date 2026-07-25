@@ -42,15 +42,6 @@ class BudgetsViewModel @Inject constructor(
 
     init {
         loadBudgets()
-        loadCategories()
-    }
-
-    private fun loadCategories() {
-        viewModelScope.launch {
-            categoryDao.getAllCategories().collect { cats ->
-                _uiState.value = _uiState.value.copy(categories = cats)
-            }
-        }
     }
 
     private fun loadBudgets() {
@@ -60,8 +51,9 @@ class BudgetsViewModel @Inject constructor(
 
         viewModelScope.launch {
             // Combine budgets, transactions for current month range, and all categories.
-            // This eliminates N+1 database queries per budget item, performing all
-            // spending calculations reactively in-memory.
+            // This eliminates N+1 database queries per budget item and avoids multiple active
+            // Flow collectors/subscriptions on categoryDao.getAllCategories(), performing all
+            // spending calculations reactively in-memory and updating uiState atomically.
             combine(
                 budgetRepository.getBudgetsForMonth(month, year),
                 transactionRepository.getTransactionsByDateRange(start, end),
@@ -73,15 +65,22 @@ class BudgetsViewModel @Inject constructor(
                     .groupBy { it.categoryId!! }
                     .mapValues { (_, txs) -> txs.sumOf { it.amount } }
 
-                budgets.mapNotNull { budget ->
+                val items = budgets.mapNotNull { budget ->
                     val category = categoriesMap[budget.categoryId] ?: return@mapNotNull null
                     val spent = spendingMap[budget.categoryId] ?: 0.0
                     val spentAbs = kotlin.math.abs(spent)
                     val percentage = if (budget.monthlyLimit > 0) (spentAbs / budget.monthlyLimit).toFloat().coerceIn(0f, 1.5f) else 0f
                     BudgetItem(budget, category, spentAbs, percentage)
                 }
-            }.collect { items ->
-                _uiState.value = _uiState.value.copy(budgetItems = items)
+
+                BudgetsUiState(
+                    budgetItems = items,
+                    categories = categories,
+                    currentMonth = month,
+                    currentYear = year
+                )
+            }.collect { state ->
+                _uiState.value = state
             }
         }
     }

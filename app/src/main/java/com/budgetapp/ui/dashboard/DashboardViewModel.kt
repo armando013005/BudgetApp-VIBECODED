@@ -12,7 +12,6 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -49,47 +48,46 @@ class DashboardViewModel @Inject constructor(
         val (start, end) = DateUtils.getMonthStartEnd(month, year)
 
         viewModelScope.launch {
+            // Unify multiple independent Flow subscriptions inside a single cohesive combine block.
+            // This computes aggregate metrics in-memory from detailed lists already fetched,
+            // preventing duplicate database observers, ensuring atomic state updates,
+            // and avoiding duplicate UI recompositions or race conditions.
             combine(
                 accountRepository.getTotalBalance(),
                 transactionRepository.getManualTransactionSum(),
-                transactionRepository.getTotalSpending(start, end),
                 transactionRepository.getRecentTransactions(5),
-                categoryDao.getAllCategories()
-            ) { accountBalance, manualTxSum, spending, recent, categories ->
+                categoryDao.getAllCategories(),
+                transactionRepository.getTransactionsByDateRange(start, end)
+            ) { accountBalance, manualTxSum, recent, categories, monthTransactions ->
                 val categoryMap = categories.associateBy { it.id }
                 // Total balance = Plaid-reported account balances + manual transaction adjustments
                 val totalBalance = (accountBalance ?: 0.0) + manualTxSum
-                DashboardUiState(
-                    totalBalance = totalBalance,
-                    monthlySpending = spending ?: 0.0,
-                    recentTransactions = recent,
-                    categories = categoryMap
-                )
-            }.collect { state ->
-                _uiState.value = state
-            }
-        }
 
-        // Load category spending separately — reacts to transaction changes
-        viewModelScope.launch {
-            // Combine all categories and transactions for current month range.
-            // This eliminates N+1 database queries per category, performing all
-            // spending calculations reactively in-memory.
-            combine(
-                categoryDao.getAllCategories(),
-                transactionRepository.getTransactionsByDateRange(start, end)
-            ) { categories, transactions ->
-                val spendingMap = transactions
+                // Compute aggregate monthly spending in-memory instead of executing separate Room/SQLite query
+                val monthlySpending = monthTransactions
+                    .filter { it.amount < 0 }
+                    .sumOf { it.amount }
+
+                // Compute category-wise spending in-memory from fetched lists to avoid N+1 database queries
+                val spendingMap = monthTransactions
                     .filter { it.amount < 0 && it.categoryId != null }
                     .groupBy { it.categoryId!! }
                     .mapValues { (_, txs) -> txs.sumOf { it.amount } }
 
-                categories.mapNotNull { cat ->
+                val categorySpending = categories.mapNotNull { cat ->
                     val amount = spendingMap[cat.id] ?: 0.0
                     if (amount != 0.0) CategorySpending(cat, amount) else null
                 }
-            }.collect { spending ->
-                _uiState.value = _uiState.value.copy(categorySpending = spending)
+
+                DashboardUiState(
+                    totalBalance = totalBalance,
+                    monthlySpending = monthlySpending,
+                    recentTransactions = recent,
+                    categorySpending = categorySpending,
+                    categories = categoryMap
+                )
+            }.collect { state ->
+                _uiState.value = state
             }
         }
     }

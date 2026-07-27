@@ -12,7 +12,6 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -49,47 +48,48 @@ class DashboardViewModel @Inject constructor(
         val (start, end) = DateUtils.getMonthStartEnd(month, year)
 
         viewModelScope.launch {
+            // Unify multiple independent Flow subscriptions inside the ViewModel into a single
+            // cohesive combine block. All UI state updates (total balance, monthly spending,
+            // recent transactions, category spending) occur atomically on every emission.
+            // This prevents duplicate database observers (e.g. on categories), resolves race conditions
+            // where separate collections reset/overwrite state fields, and reduces unnecessary UI recompositions.
+            // Additionally, computing monthly/category spending in-memory from the already fetched
+            // transactions in the current month range avoids redundant SQLite SUM queries.
             combine(
                 accountRepository.getTotalBalance(),
                 transactionRepository.getManualTransactionSum(),
-                transactionRepository.getTotalSpending(start, end),
                 transactionRepository.getRecentTransactions(5),
-                categoryDao.getAllCategories()
-            ) { accountBalance, manualTxSum, spending, recent, categories ->
-                val categoryMap = categories.associateBy { it.id }
-                // Total balance = Plaid-reported account balances + manual transaction adjustments
-                val totalBalance = (accountBalance ?: 0.0) + manualTxSum
-                DashboardUiState(
-                    totalBalance = totalBalance,
-                    monthlySpending = spending ?: 0.0,
-                    recentTransactions = recent,
-                    categories = categoryMap
-                )
-            }.collect { state ->
-                _uiState.value = state
-            }
-        }
-
-        // Load category spending separately — reacts to transaction changes
-        viewModelScope.launch {
-            // Combine all categories and transactions for current month range.
-            // This eliminates N+1 database queries per category, performing all
-            // spending calculations reactively in-memory.
-            combine(
                 categoryDao.getAllCategories(),
                 transactionRepository.getTransactionsByDateRange(start, end)
-            ) { categories, transactions ->
-                val spendingMap = transactions
+            ) { accountBalance, manualTxSum, recentTransactions, categories, currentMonthTransactions ->
+                val categoryMap = categories.associateBy { it.id }
+
+                // 1. Calculate Total Balance: Plaid-reported account balances + manual transaction adjustments
+                val totalBalance = (accountBalance ?: 0.0) + manualTxSum
+
+                // 2. Compute Monthly Spending in-memory from current month's transactions
+                val monthlySpending = currentMonthTransactions.filter { it.amount < 0 }.sumOf { it.amount }
+
+                // 3. Compute Category Spending in-memory from current month's transactions
+                val spendingMap = currentMonthTransactions
                     .filter { it.amount < 0 && it.categoryId != null }
                     .groupBy { it.categoryId!! }
                     .mapValues { (_, txs) -> txs.sumOf { it.amount } }
 
-                categories.mapNotNull { cat ->
+                val categorySpendingList = categories.mapNotNull { cat ->
                     val amount = spendingMap[cat.id] ?: 0.0
                     if (amount != 0.0) CategorySpending(cat, amount) else null
                 }
-            }.collect { spending ->
-                _uiState.value = _uiState.value.copy(categorySpending = spending)
+
+                DashboardUiState(
+                    totalBalance = totalBalance,
+                    monthlySpending = monthlySpending,
+                    recentTransactions = recentTransactions,
+                    categorySpending = categorySpendingList,
+                    categories = categoryMap
+                )
+            }.collect { state ->
+                _uiState.value = state
             }
         }
     }
